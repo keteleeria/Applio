@@ -1,55 +1,23 @@
-import io as _io
 import json
 import os as _os
 import re as _re
 import hashlib as _hashlib
-import pickle as _pickle
 import torch
 
 
-class _TolerantUnpickler(_pickle.Unpickler):
-    def find_class(self, module, name):
-        try:
-            return super().find_class(module, name)
-        except Exception:
-            return type(name, (), {})
-
-
-class _TolerantPickle:
-    Unpickler = _TolerantUnpickler
-    load = staticmethod(lambda f, **kw: _TolerantUnpickler(f, **kw).load())
-    loads = staticmethod(
-        lambda s, **kw: _TolerantUnpickler(_io.BytesIO(s), **kw).load()
-    )
-
-
 def inspect_checkpoint(path: str) -> dict:
+    # Only use PyTorch's safe (weights-only) unpickler. Falling back to
+    # weights_only=False would let a malicious .pth execute arbitrary code.
     data = None
     load_error = None
     try:
-        try:
-            data = torch.load(path, map_location="cpu", weights_only=True)
-        except TypeError:
-            data = torch.load(path, map_location="cpu")
-        except Exception:
-            data = torch.load(path, map_location="cpu", weights_only=False)
-    except Exception:
-        try:
-            data = torch.load(
-                path,
-                map_location="cpu",
-                weights_only=False,
-                pickle_module=_TolerantPickle,
-            )
-        except TypeError:
-            try:
-                data = torch.load(path, map_location="cpu")
-            except Exception as e:
-                load_error = str(e)[:1000]
-                data = None
-        except Exception as e:
-            load_error = str(e)[:1000]
-            data = None
+        data = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as e:
+        load_error = (
+            "checkpoint cannot be loaded safely (weights_only=True); "
+            "it may be a legacy or malicious file: " + str(e)
+        )[:1000]
+        data = None
 
     if data is None:
         raise ValueError("LOAD_FAILED: " + (load_error or "unknown error"))
