@@ -1,5 +1,3 @@
-import io
-import pickle
 import torch
 from datetime import datetime
 
@@ -19,47 +17,26 @@ def prettify_date(date_str):
             return "None"
 
 
-class _TolerantUnpickler(pickle.Unpickler):
-    """Unpickler that substitutes inert placeholders for missing classes.
-
-    Lets metadata inspection succeed on legacy/community checkpoints that
-    reference classes which no longer exist in this environment.
-    """
-
-    def find_class(self, module, name):
-        try:
-            return super().find_class(module, name)
-        except Exception:
-            return type(name, (), {})
-
-
-class _TolerantPickle:
-    Unpickler = _TolerantUnpickler
-    load = staticmethod(lambda f, **kw: _TolerantUnpickler(f, **kw).load())
-    loads = staticmethod(lambda s, **kw: _TolerantUnpickler(io.BytesIO(s), **kw).load())
-
-
 def _load_checkpoint(path):
-    """Load a checkpoint, tolerating legacy pickles and old torch versions.
+    """Load a checkpoint with PyTorch's safe (weights-only) unpickler.
 
-    Trusted local file: fall back to unrestricted, then tolerant, unpickling
-    when the safe loader rejects custom/missing globals.
+    Never fall back to unrestricted unpickling: a checkpoint that the safe
+    loader rejects may contain a malicious pickle payload that would execute
+    arbitrary code when loaded with weights_only=False.
     """
     try:
-        try:
-            return torch.load(path, map_location="cpu", weights_only=True)
-        except TypeError:
-            # torch without the weights_only flag.
-            return torch.load(path, map_location="cpu")
-        except Exception:
-            return torch.load(path, map_location="cpu", weights_only=False)
-    except Exception:
-        return torch.load(
-            path,
-            map_location="cpu",
-            weights_only=False,
-            pickle_module=_TolerantPickle,
-        )
+        return torch.load(path, map_location="cpu", weights_only=True)
+    except TypeError as error:
+        raise RuntimeError(
+            "This PyTorch version does not support weights_only loading; "
+            "upgrade torch (see requirements-engine.txt)."
+        ) from error
+    except Exception as error:
+        raise RuntimeError(
+            "Refusing to load checkpoint: it contains objects that cannot be "
+            "loaded safely (weights_only=True). It may be a legacy checkpoint "
+            "or a malicious file."
+        ) from error
 
 
 def model_information(path):
